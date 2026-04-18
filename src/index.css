@@ -8,16 +8,16 @@ html, body, #root { height: 100%; }
 body {
   font-family: Inter, system-ui, sans-serif;
   background:
-    radial-gradient(1200px 600px at 20% -10%, rgba(34,197,94,0.05), transparent 60%),
-    radial-gradient(900px 500px at 110% 110%, rgba(234,179,8,0.035), transparent 50%),
-    #0a0b0a;
+    radial-gradient(1200px 600px at 20% -10%, rgba(234,179,8,0.08), transparent 60%),
+    radial-gradient(900px 500px at 110% 110%, rgba(255,255,255,0.03), transparent 50%),
+    #060606;
   color: #e5e7eb;
   -webkit-font-smoothing: antialiased;
 }
 
 @layer components {
   .card {
-    @apply bg-surface border border-border rounded-xl shadow-card;
+    @apply bg-[#101010] border border-border rounded-xl shadow-card;
   }
   .card-hover {
     @apply transition-colors hover:border-border-strong;
@@ -34,8 +34,8 @@ body {
   }
   .btn-solid {
     @apply inline-flex items-center gap-2 px-3 py-1.5 text-sm rounded-lg
-           bg-accent text-black font-medium
-           hover:bg-accent-dim transition-colors;
+           bg-gold text-black font-medium
+           hover:bg-gold-dim transition-colors;
   }
   .chip {
     @apply inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md
