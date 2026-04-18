@@ -55,9 +55,9 @@ export function Waveform({ analyser }: { analyser: AnalyserNode | null }) {
       analyser.getFloatTimeDomainData(data)
       ctx.fillStyle = 'rgba(10,11,10,0.4)'
       ctx.fillRect(0, 0, w, h)
-      ctx.strokeStyle = '#22c55e'
+      ctx.strokeStyle = '#d7ae45'
       ctx.lineWidth = 1.2
-      ctx.shadowColor = 'rgba(34,197,94,0.5)'
+      ctx.shadowColor = 'rgba(215,174,69,0.5)'
       ctx.shadowBlur = 6
       ctx.beginPath()
       const step = w / data.length
@@ -75,5 +75,5 @@ export function Waveform({ analyser }: { analyser: AnalyserNode | null }) {
     draw()
     return () => cancelAnimationFrame(raf)
   }, [analyser])
-  return <canvas ref={ref} width={900} height={180} className="w-full h-40 rounded-lg bg-surface-2/40" />
+  return <canvas ref={ref} width={900} height={180} className="w-full h-24 rounded-lg bg-surface-2/40" />
 }

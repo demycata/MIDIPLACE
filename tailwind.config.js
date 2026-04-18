@@ -4,30 +4,30 @@ export default {
   theme: {
     extend: {
       colors: {
-        bg: '#0a0b0a',
-        surface: '#111311',
-        'surface-2': '#161916',
-        'surface-3': '#1c201c',
-        border: '#242824',
-        'border-strong': '#2f342f',
+        bg: '#080808',
+        surface: '#101010',
+        'surface-2': '#141414',
+        'surface-3': '#1a1a1a',
+        border: '#262626',
+        'border-strong': '#343434',
         accent: {
-          DEFAULT: '#22c55e',
-          dim: '#16a34a',
-          deep: '#15803d',
+          DEFAULT: '#d7ae45',
+          dim: '#b79138',
+          deep: '#8f702a',
         },
         gold: {
-          DEFAULT: '#eab308',
-          dim: '#ca8a04',
+          DEFAULT: '#f2c96c',
+          dim: '#d5ac50',
         },
         danger: '#ef4444',
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+        sans: ['Sora', 'Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
         mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
       },
       boxShadow: {
-        'glow-accent': '0 0 0 1px rgba(34,197,94,0.35), 0 0 24px -4px rgba(34,197,94,0.35)',
-        'glow-gold': '0 0 0 1px rgba(234,179,8,0.35), 0 0 24px -4px rgba(234,179,8,0.35)',
+        'glow-accent': '0 0 0 1px rgba(215,174,69,0.35), 0 0 24px -4px rgba(215,174,69,0.35)',
+        'glow-gold': '0 0 0 1px rgba(242,201,108,0.35), 0 0 24px -4px rgba(242,201,108,0.35)',
         card: '0 1px 0 rgba(255,255,255,0.03) inset, 0 1px 2px rgba(0,0,0,0.4)',
       },
       animation: {
