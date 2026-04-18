@@ -3,9 +3,9 @@ import { Sidebar } from './Sidebar'
 
 export function Layout() {
   return (
-    <div className="h-full flex overflow-hidden">
+    <div className="h-full flex">
       <Sidebar />
-      <main className="flex-1 overflow-auto bg-[#060606]">
+      <main className="flex-1 overflow-auto">
         <Outlet />
       </main>
     </div>

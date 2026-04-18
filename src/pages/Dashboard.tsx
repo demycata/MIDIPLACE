@@ -1,31 +1,27 @@
-import { useMemo, useState } from 'react'
-import {
-  AudioLines,
-  CheckCircle2,
-  CirclePause,
-  Mic2,
-  Play,
-  Plus,
-  Sparkles,
-  Star,
-  Volume2,
-} from 'lucide-react'
+import { useState } from 'react'
+import { Power, Piano, Guitar, Music, Plus, ChevronDown, AudioLines, CheckCircle2 } from 'lucide-react'
 import clsx from 'clsx'
 import { useStore } from '../state/store'
 import { getAllBuiltin } from '../plugins/registry'
 import { EffectChainItem } from '../components/EffectChainItem'
-import { Waveform } from '../components/LevelMeter'
-
-const voicePalette = ['Jarvis', 'Samuel L. Jackson', 'Bob Ross', 'Morgan Freeman', 'Linus Tech Tips', 'Sam Altman']
+import { LevelMeter, Waveform } from '../components/LevelMeter'
+import { NavLink } from 'react-router-dom'
 
 export function Dashboard() {
   const audioStarted = useStore(s => s.audioStarted)
   const startAudio = useStore(s => s.startAudio)
   const stopAudio = useStore(s => s.stopAudio)
+  const instrument = useStore(s => s.instrument)
+  const detected = useStore(s => s.detectedInstrument)
+  const setInstrument = useStore(s => s.setInstrument)
   const chain = useStore(s => s.chain)
+  const midiDevices = useStore(s => s.midiDevices)
   const engine = useStore(s => s.engine)
-  const addPluginById = useStore(s => s.addPluginById)
+  const levels = useStore(s => s.levels)
   const installedIds = useStore(s => s.installedIds)
+  const sampleRate = useStore(s => s.sampleRate)
+  const latencyMs = useStore(s => s.latencyMs)
+  const addPluginById = useStore(s => s.addPluginById)
 
   const [dragIdx, setDragIdx] = useState<number | null>(null)
   const [pluginPickerOpen, setPluginPickerOpen] = useState(false)
@@ -40,116 +36,120 @@ export function Dashboard() {
   const installed = getAllBuiltin().filter(m => installedIds.includes(m.manifest.id))
   const availableForChain = installedIds.length === 0 ? getAllBuiltin() : installed
 
-  const timeline = useMemo(() => {
-    const base = chain.length > 0 ? chain.map(c => c.manifest.name) : ['Jarvis', 'Morgan Freeman', 'Samuel L. Jackson', 'Bob Ross']
-    return [...base, ...voicePalette].slice(0, 8)
-  }, [chain])
+  const activeInstrument = instrument === 'auto' ? detected : instrument
 
   return (
-    <div className="h-full p-3">
-      <div className="h-full rounded-2xl border border-border bg-[#0a0a0a] shadow-card flex overflow-hidden">
-        <section className="flex-1 min-w-0 p-4 md:p-5 border-r border-border/80 flex flex-col">
-          <div className="flex items-center justify-between mb-3">
-            <div>
-              <h1 className="text-sm uppercase tracking-[0.14em] text-neutral-500">Voicebox</h1>
-              <p className="text-xs text-neutral-600">Style transfer · Voice cloning</p>
-            </div>
-            <button onClick={audioStarted ? stopAudio : startAudio} className={audioStarted ? 'btn-accent' : 'btn-solid'}>
-              {audioStarted ? <CirclePause size={14} /> : <Play size={14} />}
-              {audioStarted ? 'Audio ON' : 'Audio OFF'}
-            </button>
+    <div className="p-6 max-w-[1400px] mx-auto">
+      {/* Header */}
+      <div className="flex items-center justify-between mb-6">
+        <div>
+          <h1 className="text-xl font-semibold">Dashboard</h1>
+          <p className="text-sm text-neutral-500">Controla tu cadena de efectos y monitorea el audio</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <div className={clsx(
+            'flex items-center gap-2 px-3 py-1.5 text-xs rounded-lg border',
+            audioStarted ? 'border-accent/40 text-accent bg-accent/10' : 'border-border text-neutral-400 bg-surface-2'
+          )}>
+            <span className={clsx('w-1.5 h-1.5 rounded-full', audioStarted ? 'bg-accent animate-pulse-soft' : 'bg-neutral-500')} />
+            Audio {audioStarted ? 'Activo' : 'Inactivo'}
           </div>
+          <button
+            onClick={audioStarted ? stopAudio : startAudio}
+            className={audioStarted ? 'btn' : 'btn-solid'}
+          >
+            <Power size={14} />
+            {audioStarted ? 'Detener' : 'Iniciar Audio'}
+          </button>
+        </div>
+      </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
-            {voicePalette.map((voice, idx) => (
+      {/* Instrument selector */}
+      <div className="card p-4 mb-5">
+        <div className="flex items-center gap-4 flex-wrap">
+          <span className="text-xs text-neutral-500 uppercase tracking-wider">Instrumento</span>
+          <div className="flex gap-2">
+            {([
+              { k: 'piano' as const, Ic: Piano, l: 'Piano' },
+              { k: 'guitar' as const, Ic: Guitar, l: 'Guitarra' },
+              { k: 'bass' as const, Ic: Music, l: 'Bajo' },
+            ]).map(({ k, Ic, l }) => (
               <button
-                key={voice}
+                key={k}
+                onClick={() => setInstrument(k)}
                 className={clsx(
-                  'text-left rounded-xl border p-3.5 bg-[#101010] transition-colors',
-                  idx % 3 === 0 ? 'border-gold/35 hover:border-gold/60' : 'border-border hover:border-border-strong'
+                  'inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border transition-colors',
+                  activeInstrument === k
+                    ? 'border-accent/40 text-accent bg-accent/10'
+                    : 'border-border text-neutral-400 bg-surface-2 hover:border-border-strong'
                 )}
               >
-                <div className="flex items-start justify-between gap-2 mb-1.5">
-                  <div className="font-medium text-sm text-neutral-100">{voice}</div>
-                  {idx % 3 === 0 && <Star size={13} className="text-gold" />}
-                </div>
-                <p className="text-[11px] text-neutral-500 leading-relaxed min-h-[34px]">
-                  {idx % 2 === 0 ? 'Preset de voz optimizado para narración clara y expresiva.' : 'Modelo con presencia vocal cálida y pausas naturales.'}
-                </p>
-                <div className="mt-2 text-[10px] text-neutral-600">en · Qwen 1.7B</div>
+                <Ic size={13} />
+                {l}
               </button>
             ))}
           </div>
-
-          <div className="mt-3 rounded-xl border border-gold/30 bg-gradient-to-r from-[#18140a] to-[#111111] p-3.5">
-            <div className="flex items-start justify-between gap-4">
-              <p className="text-sm text-neutral-200 leading-relaxed">
-                I&apos;ve narrated penguins, galaxies, and the entire history of mankind. But nothing prepared me for the moment a computer learned to do my job from a five second audio clip.
-              </p>
-              <button className="w-7 h-7 shrink-0 rounded-full bg-gold text-black flex items-center justify-center">
-                <Plus size={13} />
-              </button>
-            </div>
-            <div className="mt-3 flex items-center gap-2">
-              <span className="chip">English</span>
-              <span className="chip">Qwen 1.7B</span>
-              <span className="chip-gold">Radio</span>
-            </div>
+          <div className="ml-auto">
+            <span className="chip-accent">
+              <CheckCircle2 size={11} />
+              {instrument === 'auto' ? 'Detectado automáticamente' : 'Manual'}
+            </span>
           </div>
+        </div>
+      </div>
 
-          <div className="mt-auto pt-4">
-            <div className="rounded-xl border border-border bg-[#0e0e0e] px-3 py-2.5 flex items-center gap-3">
-              <button className="w-9 h-9 rounded-full bg-gold text-black flex items-center justify-center">
-                <Play size={16} />
-              </button>
-              <div className="flex-1 min-w-0">
-                <Waveform analyser={engine?.outputAnalyser ?? null} />
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+        {/* Columna izquierda — 2 columnas */}
+        <div className="lg:col-span-2 space-y-5">
+          {/* Monitor */}
+          <div className="card p-5">
+            <div className="flex items-center justify-between mb-4">
+              <div className="section-title">
+                <AudioLines size={14} className="text-accent" />
+                Monitor de Audio
               </div>
-              <div className="text-xs text-neutral-400 hidden md:block">Morgan Freeman</div>
-              <Volume2 size={14} className="text-neutral-500" />
-            </div>
-          </div>
-        </section>
-
-        <aside className="w-[330px] hidden lg:flex flex-col p-4 bg-[#0d0d0d]">
-          <div className="flex items-center gap-2 mb-3">
-            <Sparkles size={13} className="text-gold" />
-            <h2 className="text-xs uppercase tracking-[0.14em] text-neutral-500">Timeline</h2>
-          </div>
-
-          <div className="space-y-1.5 overflow-auto pr-1">
-            {timeline.map((name, idx) => (
-              <div key={`${name}-${idx}`} className="rounded-lg border border-border bg-[#111111] px-3 py-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-sm text-neutral-200">{name}</div>
-                  <Mic2 size={12} className="text-neutral-500" />
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2 text-[11px] text-neutral-500">
+                  <span>INPUT</span>
+                  <span className="tabular-nums text-neutral-300 w-8 text-right">
+                    {Math.round((levels.input + 60) / 66 * 100)}
+                  </span>
                 </div>
-                <p className="text-[11px] text-neutral-500 leading-relaxed mt-1 max-h-8 overflow-hidden">
-                  {idx % 2 === 0
-                    ? 'A world is increasingly shaped by artificial intelligence; the human voice remains our most powerful bridge.'
-                    : 'The architecture of modern text-to-speech systems reveals a precise balance between rhythm and emotion.'}
-                </p>
+                <div className="flex items-center gap-2 text-[11px] text-neutral-500">
+                  <span>MASTER</span>
+                  <span className="tabular-nums text-neutral-300 w-8 text-right">
+                    {Math.round((levels.output + 60) / 66 * 100)}
+                  </span>
+                </div>
               </div>
-            ))}
+            </div>
+            <Waveform analyser={engine?.outputAnalyser ?? null} />
+            <div className="mt-3 flex gap-3">
+              <div className="flex-1"><LevelMeter dbFS={levels.input} label="Input" /></div>
+              <div className="flex-1"><LevelMeter dbFS={levels.output} label="Output" /></div>
+            </div>
           </div>
 
-          <div className="mt-3 rounded-xl border border-border bg-[#111111] p-3">
-            <div className="flex items-center justify-between mb-2">
-              <div className="text-xs uppercase tracking-[0.12em] text-neutral-500">Cadena de efectos</div>
+          {/* Cadena de efectos */}
+          <div className="card p-5">
+            <div className="flex items-center justify-between mb-4">
+              <div className="section-title">Cadena de Efectos</div>
               <div className="relative">
-                <button onClick={() => setPluginPickerOpen(o => !o)} className="btn !text-xs !px-2 !py-1">
-                  <Plus size={12} /> Agregar
+                <button onClick={() => setPluginPickerOpen(o => !o)} className="btn">
+                  <Plus size={13} /> Agregar plugin <ChevronDown size={13} />
                 </button>
                 {pluginPickerOpen && (
-                  <div className="absolute right-0 top-full mt-1 w-56 card p-1.5 z-10">
+                  <div className="absolute right-0 top-full mt-1 w-64 card p-1.5 z-10">
                     {availableForChain.length === 0 && (
-                      <div className="px-3 py-2 text-xs text-neutral-500">Instala plugins desde Marketplace</div>
+                      <div className="px-3 py-2 text-xs text-neutral-500">
+                        Instala plugins desde el Marketplace
+                      </div>
                     )}
                     {availableForChain.map(p => (
                       <button
                         key={p.manifest.id}
                         onClick={async () => { await addPluginById(p.manifest.id); setPluginPickerOpen(false) }}
-                        className="w-full text-left px-3 py-2 text-xs rounded-md hover:bg-surface-2 flex items-center justify-between"
+                        className="w-full text-left px-3 py-2 text-sm rounded-md hover:bg-surface-2 flex items-center justify-between"
                       >
                         <span>{p.manifest.name}</span>
                         <span className="text-[10px] text-neutral-500">{p.manifest.category}</span>
@@ -159,10 +159,13 @@ export function Dashboard() {
                 )}
               </div>
             </div>
+
             {chain.length === 0 ? (
-              <div className="text-xs text-neutral-500 py-2">Agregá un plugin para empezar.</div>
+              <div className="border border-dashed border-border rounded-xl py-10 text-center text-sm text-neutral-500">
+                Arrastrá o agregá un plugin para empezar tu cadena
+              </div>
             ) : (
-              <div className="space-y-2 max-h-44 overflow-auto">
+              <div className="space-y-2">
                 {chain.map((p, i) => (
                   <EffectChainItem
                     key={p.instanceId}
@@ -172,25 +175,67 @@ export function Dashboard() {
                     onDropOn={onDrop}
                   />
                 ))}
+                <div className="text-[11px] text-neutral-600 pt-1 text-center">
+                  Cadena de efectos · {chain.filter(c => !c.bypassed).length} activos
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Columna derecha */}
+        <div className="space-y-5">
+          {/* MIDI */}
+          <div className="card p-5">
+            <div className="flex items-center justify-between mb-3">
+              <div className="section-title">Dispositivos MIDI</div>
+              <span className="text-[11px] text-neutral-500">{midiDevices.length} conectado{midiDevices.length !== 1 ? 's' : ''}</span>
+            </div>
+            {midiDevices.length === 0 ? (
+              <div className="py-8 text-center">
+                <div className="w-10 h-10 rounded-lg bg-surface-2 border border-border mx-auto mb-2 flex items-center justify-center">
+                  <Music size={16} className="text-neutral-500" />
+                </div>
+                <div className="text-xs text-neutral-500">Conecta un dispositivo MIDI</div>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {midiDevices.map(d => (
+                  <div key={d.id} className="flex items-center justify-between p-2.5 rounded-lg bg-surface-2 border border-border">
+                    <div className="min-w-0">
+                      <div className="text-sm truncate">{d.name}</div>
+                      <div className="text-[10px] text-neutral-500">{d.manufacturer || d.kind}</div>
+                    </div>
+                    <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse-soft" />
+                  </div>
+                ))}
               </div>
             )}
           </div>
 
-          <div className="mt-3 rounded-lg border border-border p-2.5 bg-black/30">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-neutral-500">Estado</span>
-              <span className="chip-accent">
-                <CheckCircle2 size={11} />
-                Online
-              </span>
-            </div>
-            <div className="mt-2 flex items-center gap-2 text-[11px] text-neutral-500">
-              <AudioLines size={12} />
-              {audioStarted ? 'Captura y síntesis activa' : 'Presioná Audio ON para iniciar'}
-            </div>
+          {/* Estado del sistema */}
+          <div className="card p-5">
+            <div className="section-title mb-3">Estado del Sistema</div>
+            <dl className="space-y-3 text-sm">
+              <Row label="Plugins instalados" value={String(installedIds.length)} />
+              <Row label="Efectos activos" value={String(chain.filter(c => !c.bypassed).length)} />
+              <Row label="Sample Rate" value={`${(sampleRate / 1000).toFixed(0)} kHz`} />
+              <Row label="Latencia" value={`~${latencyMs.toFixed(1)} ms`} accent />
+            </dl>
           </div>
-        </aside>
+
+          <NavLink to="/marketplace" className="btn justify-center w-full">
+            <Plus size={14} /> Explorar Marketplace
+          </NavLink>
+        </div>
       </div>
     </div>
   )
 }
+
+const Row = ({ label, value, accent }: { label: string; value: string; accent?: boolean }) => (
+  <div className="flex items-center justify-between">
+    <dt className="text-neutral-500 text-xs">{label}</dt>
+    <dd className={clsx('tabular-nums text-sm', accent ? 'text-accent font-medium' : 'text-neutral-100')}>{value}</dd>
+  </div>
+)
