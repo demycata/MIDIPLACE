@@ -28,14 +28,20 @@ const BUILTIN: Record<string, PluginModule> = {
   [tubeScreamer.manifest.id]: tubeScreamer,
 }
 
+// Registro de plugins externos (estándar MIDIPLACE v1). Se puebla al vuelo
+// desde marketplaceService.installPlugin / restoreInstalled.
+const EXTERNAL: Record<string, PluginModule> = {}
+
+export const registerExternal = (id: string, mod: PluginModule) => { EXTERNAL[id] = mod }
+export const unregisterExternal = (id: string) => { delete EXTERNAL[id] }
+export const getAllExternal = (): PluginModule[] => Object.values(EXTERNAL)
+
 export const getAllBuiltin = (): PluginModule[] => Object.values(BUILTIN)
 
 export const resolvePlugin = async (id: string): Promise<PluginModule | null> => {
   if (BUILTIN[id]) return BUILTIN[id]
-  // Aquí iría el dynamic import de plugins instalados:
-  // const record = loadInstalledRecord(id)
-  // if (record) return (await import(/* @vite-ignore */ record.entryUrl)).default
+  if (EXTERNAL[id]) return EXTERNAL[id]
   return null
 }
 
-export const getManifest = (id: string) => BUILTIN[id]?.manifest ?? null
+export const getManifest = (id: string) => BUILTIN[id]?.manifest ?? EXTERNAL[id]?.manifest ?? null

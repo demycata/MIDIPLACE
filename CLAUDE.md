@@ -4,14 +4,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repo layout
 
-The root contains the product spec, not code:
-- `INSTRUCCIONES.txt` — the original product brief for **SynthStation** (audio plugin suite). Treat it as source-of-truth for feature scope.
-- `DISEÑO APP.pdf` — the UI reference. All screens must match this aesthetic: deep black background, green `#22c55e` primary accent, amber `#eab308` secondary, cards with `rounded-xl`, sidebar + dashboard split layout.
-- `synthstation/` — the actual Vite + React + TS project. **All commands run from there.**
+The Vite + React + TS project lives **at the repo root** — commands run from there, not from a `synthstation/` subdir. The `DISEÑO APP.pdf` and `INSTRUCCIONES.txt` at root are the product spec / UI reference (deep black bg, green `#22c55e` primary, amber `#eab308` secondary, `rounded-xl` cards, sidebar + dashboard split).
+
+Additional docs at root:
+- `PLUGIN_DEVELOPMENT.md` — SDK guide for third-party plugins (MIDIPLACE Plugin v1 standard).
 
 The user communicates in Spanish (LatAm) and explicitly rejects generic/hedged answers. Commit to a technical choice and explain the tradeoff in one line, then move on.
 
-## Commands (run from `synthstation/`)
+## Commands (run from repo root)
 
 ```bash
 npm install            # first time
@@ -42,9 +42,9 @@ Hard rules for this file:
 - `getUserMedia` call has `echoCancellation: false, noiseSuppression: false, autoGainControl: false`. Do not re-enable these — they destroy instrument signal.
 - `latencyHint: 'interactive'` is required for the latency numbers we show in the UI (`ctx.baseLatency * 1000` → displayed as `~5.3 ms`).
 
-### Plugin contract
+### Plugin contract (internal)
 
-`src/types/plugin.ts` defines the only shape a plugin can take:
+`src/types/plugin.ts` defines the only shape the AudioEngine consumes:
 
 ```ts
 export interface PluginModule {
@@ -64,16 +64,51 @@ export interface PluginInstance {
 }
 ```
 
-Every built-in in `src/plugins/builtin/*.ts` follows this shape exactly. When adding a plugin:
+Every built-in in `src/plugins/builtin/*.ts` follows this shape exactly. When adding a built-in:
 1. Type the manifest as `const manifest: PluginManifest = {...}` — **do not** use `as const`, it makes `params` `readonly` which breaks assignability to `PluginInstance.params`.
 2. Register the module in `src/plugins/registry.ts` `BUILTIN` map.
 3. If the DSP needs custom sample-by-sample processing, add an `AudioWorkletProcessor` file under `public/worklets/` (served raw by Vite — do not put it under `src/` or the module syntax will get mangled by the bundler). Then add its path to `loadWorklets([...])` in `store.ts#boot`.
 
-The shape is intentionally compatible with Web Audio Modules (WAM v2). When we later support third-party plugins, the loader will be `import(entryUrl).then(m => m.default)` — same contract.
+The shape is intentionally compatible with Web Audio Modules (WAM v2).
 
-### Marketplace
+### External plugin SDK (MIDIPLACE Plugin v1)
 
-MVP has no real backend. `src/marketplace/catalog.ts` simulates the API with `setTimeout` and uses the same `BUILTIN` set as its catalog. "Installing" writes `{id, version, installedAt}[]` to `localStorage` under key `synthstation.installed`. When replacing with a real API, keep the `fetchCatalog()` / `installPlugin()` / `uninstallPlugin()` signatures — the store and UI call these directly.
+In addition to the internal TS contract, third-party plugins load dynamically at runtime using a simpler JS standard. **Do not confuse the two.** See `PLUGIN_DEVELOPMENT.md` for the user-facing guide.
+
+External shape (JS, ESM served from `/public/plugins/**` or any URL):
+```js
+export function createPlugin() {
+  return {
+    id, name, version, type,           // required
+    params: [{ name, type, default, min, max }],
+    createNode(audioContext, params)   // → AudioNode | { input, output, setParam?, dispose? }
+  }
+}
+```
+
+Pipeline: `fetchPlugins()` → `installPlugin(entry)` → `loadPlugin(url)` → `validatePluginModule` + `smokeTestCreateNode` (in `OfflineAudioContext`) → `registerExternal(id, toPluginModule(plugin))`. From there on, the external plugin is indistinguishable from a built-in — same `resolvePlugin(id)`, same `AudioEngine.addPlugin`.
+
+SDK files (all JS with JSDoc, imported from the TS store):
+- `src/core/pluginValidator.js` — shape + smoke-test.
+- `src/core/pluginLoader.js` — dynamic `import()` with caching.
+- `src/core/audioGraph.js` — `buildInstance(ctx, plugin)` returns a `PluginInstance`.
+- `src/core/externalAdapter.js` — wraps a descriptor into a `PluginModule` for the registry.
+- `src/services/marketplaceService.js` — `fetchPlugins`, `installPlugin`, `uninstallPlugin`, `restoreInstalled`.
+
+Hard rules:
+- Don't convert the core/* files to TS without keeping them standalone — the SDK must be loadable by plugin authors without the host's toolchain. `tsconfig.json` has `allowJs: true` for this reason.
+- `createNode` may return either a bare `AudioNode` (bidirectional) or `{ input, output, setParam?, dispose? }`. `audioGraph.buildInstance` handles both — don't restrict the contract in new code.
+- External plugins persist in `localStorage['midiplace.external']`. Built-ins persist in `localStorage['synthstation.installed']`. They are separate keys on purpose; don't merge them.
+- `store.boot()` calls `restoreExternalInstalled()` in parallel (`Promise.allSettled`) so one broken plugin doesn't break boot. Keep this fault-tolerant.
+
+### Marketplace (dual catalogs)
+
+Two catalogs coexist:
+
+1. **Built-in** (`src/marketplace/catalog.ts`) — `fetchCatalog()` simulates the API with `setTimeout`. "Installing" writes `{id, version, installedAt}[]` to `localStorage['synthstation.installed']`. When replacing with a real API, keep `fetchCatalog()` / `installPlugin()` / `uninstallPlugin()` signatures.
+2. **External** (`src/services/marketplaceService.js`) — reads `/public/plugins.json`, dynamic-imports each entry's URL. Same mental model, different storage key and loader. When moving to a remote backend, replace `fetchPlugins()` with a `GET /v1/external-plugins` — the rest of the pipeline is reusable as-is.
+
+Both are surfaced in `src/pages/Marketplace.tsx` (the "Plugins Externos" section sits below the built-in grid).
 
 ### MIDI model
 
@@ -81,7 +116,9 @@ MVP has no real backend. `src/marketplace/catalog.ts` simulates the API with `se
 
 ### State
 
-`src/state/store.ts` is the only Zustand store and the only place that holds references to the `AudioEngine` and `MidiManager` instances. UI components **never** instantiate either — they go through the store's actions. The `boot()` action is idempotent but must run once before anything else (it `addModule`s the worklets and calls `midi.init()`).
+`src/state/store.ts` is the only Zustand store and the only place that holds references to the `AudioEngine` and `MidiManager` instances. UI components **never** instantiate either — they go through the store's actions. The `boot()` action is idempotent but must run once before anything else (it `addModule`s the worklets, calls `midi.init()`, and restores external plugins via `restoreExternalInstalled`).
+
+The store owns two parallel install states: `installedIds` (built-in) and `externalInstalledIds`. Actions are mirrored: `install`/`uninstall` for built-in, `installExternal`/`uninstallExternal`/`refreshExternalCatalog` for external. `addPluginById` is catalog-agnostic — it goes through `resolvePlugin(id)` which looks in both maps.
 
 A `requestAnimationFrame` loop inside `boot()` polls RMS levels at ~60 fps — if you need more reactive audio state in the UI, attach to that loop rather than creating a new one.
 

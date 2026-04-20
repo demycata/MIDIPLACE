@@ -2,27 +2,41 @@ import { useMemo, useState } from 'react'
 import { Plus, Search, Play, Trash2 } from 'lucide-react'
 import clsx from 'clsx'
 import { useStore } from '../state/store'
-import { getAllBuiltin } from '../plugins/registry'
+import { getAllBuiltin, getAllExternal } from '../plugins/registry'
 import { Toggle } from '../components/Toggle'
 import { Knob } from '../components/Knob'
 import { NavLink } from 'react-router-dom'
 
 export function Library() {
   const installedIds = useStore(s => s.installedIds)
+  const externalInstalledIds = useStore(s => s.externalInstalledIds)
   const chain = useStore(s => s.chain)
   const addPluginById = useStore(s => s.addPluginById)
   const removePlugin = useStore(s => s.removePlugin)
   const toggleBypass = useStore(s => s.toggleBypass)
   const setPluginParam = useStore(s => s.setPluginParam)
   const uninstall = useStore(s => s.uninstall)
+  const uninstallExternal = useStore(s => s.uninstallExternal)
 
   const [q, setQ] = useState('')
   const [filter, setFilter] = useState<string>('Todos')
 
-  const installed = useMemo(
-    () => getAllBuiltin().filter(p => installedIds.includes(p.manifest.id)),
-    [installedIds]
-  )
+  const installed = useMemo(() => {
+    const all = [...getAllBuiltin(), ...getAllExternal()]
+    const idSet = new Set([...installedIds, ...externalInstalledIds])
+    const seen = new Set<string>()
+    return all.filter(p => {
+      if (!idSet.has(p.manifest.id) || seen.has(p.manifest.id)) return false
+      seen.add(p.manifest.id)
+      return true
+    })
+  }, [installedIds, externalInstalledIds])
+
+  const isExternal = (id: string) => externalInstalledIds.includes(id)
+  const doUninstall = (id: string) => {
+    if (isExternal(id)) uninstallExternal(id)
+    else uninstall(id)
+  }
 
   const counts = {
     total: installed.length,
@@ -114,7 +128,7 @@ export function Library() {
                           <Play size={11} /> Usar
                         </button>
                     }
-                    <button onClick={() => uninstall(p.manifest.id)}
+                    <button onClick={() => doUninstall(p.manifest.id)}
                       className="text-neutral-500 hover:text-danger p-1"
                       title="Desinstalar">
                       <Trash2 size={14} />

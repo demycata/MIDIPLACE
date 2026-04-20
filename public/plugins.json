@@ -1,0 +1,20 @@
+[
+  {
+    "id": "midiplace.vibrato",
+    "name": "Vibrato",
+    "version": "1.0.0",
+    "author": "MIDIPLACE Core",
+    "description": "Vibrato clásico: LFO modulando un delay corto para obtener pitch-shift periódico.",
+    "category": "Modulation",
+    "url": "/plugins/vibrato/index.js"
+  },
+  {
+    "id": "midiplace.autotune",
+    "name": "Autotune",
+    "version": "1.0.0",
+    "author": "MIDIPLACE Core",
+    "description": "Pitch correction por escala. Detección por autocorrelación + resampling granular en AudioWorklet.",
+    "category": "Pitch",
+    "url": "/plugins/autotune/index.js"
+  }
+]

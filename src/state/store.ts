@@ -2,11 +2,29 @@ import { create } from 'zustand'
 import type { PluginInstance } from '../types/plugin'
 import { AudioEngine } from '../audio/AudioEngine'
 import { MidiManager, type MidiDevice, type MidiEvent } from '../audio/MidiManager'
-import { resolvePlugin } from '../plugins/registry'
+import { resolvePlugin, registerExternal, unregisterExternal } from '../plugins/registry'
 import { getInstalled, installPlugin, uninstallPlugin, isInstalled } from '../marketplace/catalog'
 import type { PluginManifest } from '../types/plugin'
+import {
+  fetchPlugins as fetchExternalPlugins,
+  installPlugin as installExternalPlugin,
+  uninstallPlugin as uninstallExternalPlugin,
+  restoreInstalled as restoreExternalInstalled,
+  getInstalledExternal,
+} from '../services/marketplaceService.js'
+import { toPluginModule } from '../core/externalAdapter.js'
 
 export type Instrument = 'piano' | 'guitar' | 'bass' | 'auto'
+
+export interface ExternalCatalogEntry {
+  id: string
+  name: string
+  version?: string
+  description?: string
+  author?: string
+  category?: string
+  url: string
+}
 
 interface AppState {
   // Engine singletons
@@ -21,6 +39,8 @@ interface AppState {
   lastMidiEvent: MidiEvent | null
   chain: PluginInstance[]
   installedIds: string[]
+  externalCatalog: ExternalCatalogEntry[]
+  externalInstalledIds: string[]
   levels: { input: number; output: number }
   sampleRate: number
   latencyMs: number
@@ -40,6 +60,9 @@ interface AppState {
   setPluginParam: (instanceId: string, paramId: string, value: number) => void
   install: (m: PluginManifest) => Promise<void>
   uninstall: (id: string) => void
+  refreshExternalCatalog: () => Promise<void>
+  installExternal: (entry: ExternalCatalogEntry) => Promise<void>
+  uninstallExternal: (id: string) => void
   setEqGain: (band: number, v: number) => void
   setEqQ: (band: number, v: number) => void
   resetEq: () => void
@@ -57,6 +80,8 @@ export const useStore = create<AppState>((set, get) => ({
   lastMidiEvent: null,
   chain: [],
   installedIds: getInstalled().map(r => r.id),
+  externalCatalog: [],
+  externalInstalledIds: getInstalledExternal().map((r: any) => r.id),
   levels: { input: -60, output: -60 },
   sampleRate: 48000,
   latencyMs: 0,
@@ -85,11 +110,20 @@ export const useStore = create<AppState>((set, get) => ({
         if (kind !== 'unknown') set({ detectedInstrument: kind })
       }
     })
+    // Restaura plugins externos instalados previamente (dynamic import + registra)
+    try {
+      const restored = await restoreExternalInstalled()
+      for (const r of restored) registerExternal(r.id, toPluginModule(r.plugin))
+    } catch (e) {
+      console.warn('[store] restoreExternalInstalled falló', e)
+    }
+
     set({
       engine,
       midi,
       sampleRate: engine.sampleRate,
       latencyMs: engine.baseLatencyMs,
+      externalInstalledIds: getInstalledExternal().map((r: any) => r.id),
     })
 
     // Poll niveles @ ~30fps
@@ -192,6 +226,32 @@ export const useStore = create<AppState>((set, get) => ({
     const e = get().engine; if (!e) return
     e.setMasterGain(v)
     set({ masterGain: v })
+  },
+
+  refreshExternalCatalog: async () => {
+    const list = await fetchExternalPlugins()
+    set({ externalCatalog: list })
+  },
+
+  installExternal: async (entry) => {
+    const { plugin } = await installExternalPlugin(entry)
+    registerExternal(plugin.id, toPluginModule(plugin))
+    set({ externalInstalledIds: getInstalledExternal().map((r: any) => r.id) })
+  },
+
+  uninstallExternal: (id) => {
+    uninstallExternalPlugin(id)
+    unregisterExternal(id)
+    const e = get().engine
+    if (e) {
+      e.getChain()
+        .filter(p => p.manifest.id === id)
+        .forEach(p => e.removePlugin(p.instanceId))
+    }
+    set({
+      externalInstalledIds: getInstalledExternal().map((r: any) => r.id),
+      chain: e ? [...e.getChain()] : [],
+    })
   },
 }))
 

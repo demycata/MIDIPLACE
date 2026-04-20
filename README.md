@@ -21,7 +21,6 @@ MVP funcional de una app de escritorio-web para procesamiento de audio en tiempo
 ## Cómo correrla localmente
 
 ```bash
-cd synthstation
 npm install
 npm run dev
 ```
@@ -65,15 +64,26 @@ En el Dashboard, apretá **Iniciar Audio**. El navegador va a pedir permiso de m
 ### Estructura de carpetas
 
 ```
-synthstation/
-├── public/worklets/              ← AudioWorkletProcessors (servidos como archivos)
-│   └── waveshaper-processor.js
+MIDIPLACE-master/
+├── public/
+│   ├── worklets/                 ← AudioWorkletProcessors (servidos raw por Vite)
+│   │   └── waveshaper-processor.js
+│   ├── plugins/                  ← plugins externos (ESM cargado dinámicamente)
+│   │   └── vibrato/index.js      ← plugin de ejemplo estándar MIDIPLACE v1
+│   └── plugins.json              ← catálogo de plugins externos
 ├── src/
 │   ├── audio/
 │   │   ├── AudioEngine.ts        ← construye y reconecta el graph
 │   │   └── MidiManager.ts        ← Web MIDI + inferencia de instrumento
+│   ├── core/                     ← SDK para plugins externos (JS + JSDoc)
+│   │   ├── pluginValidator.js    ← valida shape + smoke-test en OfflineAudioContext
+│   │   ├── pluginLoader.js       ← import() dinámico con caché + validación
+│   │   ├── audioGraph.js         ← buildInstance(ctx, plugin) → PluginInstance
+│   │   └── externalAdapter.js    ← descriptor → PluginModule del registry
+│   ├── services/
+│   │   └── marketplaceService.js ← fetchPlugins / installPlugin (externos)
 │   ├── plugins/
-│   │   ├── registry.ts           ← resolver por id (built-in + futuros remotos)
+│   │   ├── registry.ts           ← resolver por id (built-in + externos)
 │   │   └── builtin/              ← 6 plugins con DSP real
 │   │       ├── britishStack.ts   ← amp Marshall-style (WaveShaper + cab sim)
 │   │       ├── americanClean.ts  ← amp Fender-style
@@ -82,11 +92,12 @@ synthstation/
 │   │       ├── vintageTapeEcho.ts← delay con feedback + flutter LFO
 │   │       └── opticalComp.ts    ← compresor bus
 │   ├── marketplace/
-│   │   └── catalog.ts            ← fetch + install + uninstall (localStorage)
+│   │   └── catalog.ts            ← fetch + install + uninstall (built-in, localStorage)
 │   ├── state/store.ts            ← Zustand — fuente única de verdad
 │   ├── components/               ← Knob, Toggle, LevelMeter, Waveform, etc.
 │   ├── pages/                    ← Dashboard, Marketplace, Library, Settings
-│   └── types/plugin.ts           ← contrato del sistema de plugins
+│   └── types/plugin.ts           ← contrato interno del sistema de plugins
+└── PLUGIN_DEVELOPMENT.md         ← guía para crear plugins externos
 ```
 
 ---
@@ -173,9 +184,86 @@ El formato que definimos arriba **es compatible en shape con WAM v2**, así que 
 
 ---
 
+## SDK de plugins externos — MIDIPLACE Plugin v1
+
+Además del contrato interno TS (`PluginModule` arriba), el proyecto expone un **SDK JS simplificado** para que terceros publiquen plugins cargables en runtime sin tocar el repo. Ver [`PLUGIN_DEVELOPMENT.md`](./PLUGIN_DEVELOPMENT.md) para la guía completa.
+
+### Forma mínima de un plugin externo
+
+```js
+// /public/plugins/vibrato/index.js
+export function createPlugin() {
+  return {
+    id: 'midiplace.vibrato',
+    name: 'Vibrato',
+    version: '1.0.0',
+    type: 'effect',
+    params: [
+      { name: 'rate',  type: 'float', default: 5.0,   min: 0.1, max: 10.0 },
+      { name: 'depth', type: 'float', default: 0.003, min: 0,   max: 0.01 },
+    ],
+    createNode(audioContext, params) {
+      // construí el sub-graph y devolvé AudioNode | { input, output, setParam?, dispose? }
+    },
+  }
+}
+```
+
+### Pipeline de instalación
+
+```
+plugins.json (catálogo)
+      │
+      ▼
+fetchPlugins()                       src/services/marketplaceService.js
+      │
+      ▼
+installPlugin(entry)
+      │
+      ├─► loadPlugin(url)            src/core/pluginLoader.js
+      │     │
+      │     ├─► import(url)          (ESM dinámico)
+      │     ├─► validatePluginModule src/core/pluginValidator.js
+      │     └─► smokeTestCreateNode  (OfflineAudioContext dummy)
+      │
+      ├─► localStorage['midiplace.external']
+      └─► registerExternal(id, toPluginModule(plugin))
+            │
+            ▼
+        AudioEngine.addPlugin(instance)  ← ya compatible, sin cambios
+```
+
+### Restauración al arranque
+
+`store.boot()` llama `restoreExternalInstalled()` — recarga todos los plugins persistidos en paralelo (`Promise.allSettled`) y los registra. Si un plugin falla la validación (archivo borrado, shape inválido), se loggea y el resto sigue funcionando.
+
+### Dónde vive cada responsabilidad
+
+| Archivo                               | Responsabilidad                                                 |
+| ------------------------------------- | --------------------------------------------------------------- |
+| `src/core/pluginValidator.js`         | Valida shape del módulo + smoke-test real en `OfflineAudioContext`. |
+| `src/core/pluginLoader.js`            | `loadPlugin(url)` → `import()` + cachea + valida.              |
+| `src/core/audioGraph.js`              | `buildInstance()` — descriptor → `PluginInstance`.              |
+| `src/core/externalAdapter.js`         | Envuelve descriptor en `PluginModule` para el registry.         |
+| `src/services/marketplaceService.js`  | `fetchPlugins`, `installPlugin`, `uninstallPlugin`, `restoreInstalled`. |
+| `public/plugins.json`                 | Catálogo externo (reemplazable por endpoint remoto).            |
+
+### Por qué el SDK es JS y no TS
+
+Los plugins externos **no se compilan con el host** — corren como ESM nativo en cualquier browser moderno. JS plano con JSDoc mantiene la barrera de entrada baja (un `index.js` y listo) y evita atarlos a la toolchain del host.
+
+Internamente, `tsconfig.json` tiene `allowJs: true` para que TS pueda importar los `.js` del core.
+
+---
+
 ## Marketplace
 
-MVP: `fetchCatalog()` devuelve los built-in simulando latencia. `installPlugin()` persiste en `localStorage` un record `{ id, version, installedAt }`.
+El proyecto tiene **dos catálogos** conviviendo:
+
+1. **Built-in** (`src/marketplace/catalog.ts`) — los 6 plugins bundled con la app. `fetchCatalog()` simula latencia; `installPlugin(manifest)` persiste en `localStorage['synthstation.installed']`.
+2. **Externos** (`src/services/marketplaceService.js`) — plugins ESM listados en `/public/plugins.json`. `fetchPlugins()` hace `fetch('/plugins.json')`; `installPlugin(entry)` hace `import(url)` dinámico, valida y persiste en `localStorage['midiplace.external']`.
+
+Ambos se resuelven por `resolvePlugin(id)` en `src/plugins/registry.ts` — primero busca en `BUILTIN`, después en `EXTERNAL` (poblado al vuelo desde `installExternal` / `restoreExternalInstalled`).
 
 Para producción:
 ```
@@ -183,7 +271,7 @@ GET  /v1/plugins                    → lista con paginación
 GET  /v1/plugins/:id                → manifest + entryUrl firmado
 POST /v1/plugins/:id/install        → registra descarga para analytics
 ```
-`entryUrl` apunta a un CDN con el bundle ESM. El cliente hace `import(entryUrl)` dinámico y cachea en `navigator.storage` (OPFS) para modo offline.
+`entryUrl` apunta a un CDN con el bundle ESM. El cliente hace `import(entryUrl)` dinámico (ya implementado en `pluginLoader.js`) y cachea en `navigator.storage` (OPFS) para modo offline.
 
 **Versionado**: semver estricto. El manifest incluye `minHostVersion` para evitar cargar plugins incompatibles.
 
@@ -235,6 +323,20 @@ POST /v1/plugins/:id/install        → registra descarga para analytics
 | Convolver con IRs largos pesa mucho CPU | FFT block size fijo | Partitioned convolution (futuro AudioWorklet custom) |
 | `AudioContext.close()` tiene costo | Permiso de mic | Mantener el context vivo, solo `suspend()` |
 | Inconsistencias entre navegadores | Implementaciones diferentes | Target Chromium (Tauri lo bundlea vía WebView2/WRY) |
+
+---
+
+## Probar el Vibrato (plugin externo de ejemplo)
+
+El proyecto incluye un plugin demo cargado dinámicamente:
+
+1. `npm run dev`
+2. Dashboard → **Iniciar Audio** (con mic o test tone).
+3. Marketplace → scroll a **Plugins Externos** → **Instalar** sobre *Vibrato*.
+4. Click **Agregar a cadena**.
+5. En Library, ajustá los knobs `rate` (0.1–10 Hz) y `depth` (0–0.01 s).
+
+El módulo vive en `public/plugins/vibrato/index.js` — editalo, recargá el browser y el plugin se vuelve a validar en caliente.
 
 ---
 
