@@ -1,205 +1,267 @@
 /**
- * autotune-processor — pitch correction por autocorrelación + resampling granular.
+ * autotune-processor — pitch correction por YIN + pitch-shift granular overlap-add.
  *
  * Pipeline por block (128 frames):
- *   1. Escribe input al ring buffer (8192 samples ≈ 170 ms @ 48 kHz).
- *   2. Cada N blocks, estima F0 con autocorrelación normalizada en un frame
- *      de análisis (2048 samples) tomado antes del writeHead.
- *   3. Cuantiza F0 a la escala seleccionada (cromática / mayor / menor) relativa a `key`.
- *   4. Calcula ratio = targetF0 / F0, suaviza con one-pole (τ = `speed`).
- *   5. Sintetiza output leyendo el ring buffer a readRate = ratio, con dos granos
- *      Hann-windowed desfasados para evitar clicks (PSOLA simplificado, sin F0 sync).
- *   6. Crossfade seco/húmedo por `amount`.
+ *   1. Escribe input al ring buffer.
+ *   2. Cada `detectInterval` muestras estima F0 sobre `frameSize` muestras
+ *      usando la difference function de YIN + interpolación parabólica.
+ *   3. Cuantiza a la escala seleccionada (cromática / mayor / menor) anclada en `key`.
+ *   4. Calcula ratio = targetF0 / F0 y suaviza con one-pole (τ dependiente de `speed`).
+ *   5. Sintetiza salida con dos granos Hann de `grainSize` muestras, desfasados 180º.
+ *      Cada grano avanza su puntero de lectura en `ratio` por muestra de salida;
+ *      al completar el grano se resetea a (writePos - grainSize), garantizando que
+ *      siempre hay audio válido por leer.
+ *   6. Crossfade dry/wet con `amount`.
  *
- * Limitaciones asumidas:
- *   - Monofónico. En polifonía el pitch detector va a engancharse al fundamental
- *     más fuerte, lo cual en la práctica suena a "chorus raro".
- *   - Rango útil: 70–1200 Hz. Fuera de eso bypass automático.
- *   - La latencia percibida es ~grainSize/2 (~21 ms).
+ * Limitaciones:
+ *   - Monofónico. En polifonía el detector se engancha al fundamental más fuerte.
+ *   - Rango útil ~70–1100 Hz.
+ *   - Latencia percibida ≈ grainSize/2 ≈ 21 ms @ 48 kHz.
  */
 
-const SCALES = {
-  0: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],   // chromatic
-  1: [0, 2, 4, 5, 7, 9, 11],                     // major
-  2: [0, 2, 3, 5, 7, 8, 10],                     // minor
-}
+const SCALES = [
+  [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], // 0: cromática
+  [0, 2, 4, 5, 7, 9, 11],                   // 1: mayor
+  [0, 2, 3, 5, 7, 8, 10],                   // 2: menor
+]
 
 class AutotuneProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [
-      { name: 'key',    defaultValue: 0, minValue: 0,     maxValue: 11,  automationRate: 'k-rate' },
-      { name: 'scale',  defaultValue: 0, minValue: 0,     maxValue: 2,   automationRate: 'k-rate' },
-      { name: 'amount', defaultValue: 1, minValue: 0,     maxValue: 1,   automationRate: 'k-rate' },
-      { name: 'speed',  defaultValue: 0.2, minValue: 0.01, maxValue: 1,  automationRate: 'k-rate' },
+      { name: 'key',    defaultValue: 0,   minValue: 0,    maxValue: 11, automationRate: 'k-rate' },
+      { name: 'scale',  defaultValue: 1,   minValue: 0,    maxValue: 2,  automationRate: 'k-rate' },
+      { name: 'amount', defaultValue: 1.0, minValue: 0,    maxValue: 1,  automationRate: 'k-rate' },
+      { name: 'speed',  defaultValue: 0.8, minValue: 0.01, maxValue: 1,  automationRate: 'k-rate' },
     ]
   }
 
   constructor() {
     super()
+
+    // Ring buffer del input.
     this.bufSize = 8192
     this.buf = new Float32Array(this.bufSize)
     this.writePos = 0
 
-    this.frameSize = 2048
+    // Análisis de pitch.
+    this.frameSize = 1024
     this.frame = new Float32Array(this.frameSize)
 
-    this.detectEvery = 4 // cada 4 blocks = ~11 ms @ 48 kHz
-    this.blockCount = 0
+    this.minLag = Math.max(2, Math.floor(sampleRate / 1100))
+    this.maxLag = Math.min(this.frameSize / 2 - 1, Math.floor(sampleRate / 70))
+    // YIN scratch (preallocado — nada de new en audio thread).
+    this.diff = new Float32Array(this.maxLag + 2)
+    this.dNorm = new Float32Array(this.maxLag + 2)
+
+    // Corremos YIN cada ~20 ms.
+    this.detectInterval = Math.floor(sampleRate * 0.02)
+    this.samplesSinceDetect = 0
+
     this.currentRatio = 1
     this.targetRatio = 1
+    this.haveF0 = false
 
+    // Pitch-shifter granular.
     this.grainSize = 1024
-    this.readPosA = 0
-    this.readPosB = this.grainSize / 2
+    this.phaseA = 0
+    this.phaseB = 0.5
+    this.readA = 0
+    this.readB = 0
+    this.invGrain = 1 / this.grainSize
   }
 
   /**
-   * Autocorrelación normalizada, busca el lag que maximiza la correlación
-   * dentro del rango de pitch humano (~70–1200 Hz).
+   * YIN difference function + cumulative mean normalized (paso 1–3 del paper),
+   * + búsqueda del primer mínimo bajo umbral + interpolación parabólica.
+   * Retorna F0 en Hz o 0 si no hay pitch confiable.
    */
-  detectPitch(buf) {
-    const sr = sampleRate
-    const minLag = Math.floor(sr / 1200)
-    const maxLag = Math.floor(sr / 70)
+  detectPitch() {
+    const buf = this.frame
+    const N = buf.length
 
-    // RMS gate — evita estimar pitch en silencio
-    let rms = 0
-    for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i]
-    rms = Math.sqrt(rms / buf.length)
-    if (rms < 0.01) return 0
+    // Gate por energía — no estimamos pitch sobre silencio/ruido bajo.
+    let energy = 0
+    for (let i = 0; i < N; i++) energy += buf[i] * buf[i]
+    if (energy / N < 1e-5) return 0
 
-    let bestLag = 0
-    let bestCorr = 0
-    let prevCorr = 0
-    let rising = false
+    const minLag = this.minLag
+    const maxLag = this.maxLag
+    const d = this.diff
+    const dN = this.dNorm
 
-    for (let lag = minLag; lag < maxLag; lag++) {
+    // Difference function.
+    d[0] = 0
+    for (let lag = 1; lag <= maxLag; lag++) {
       let sum = 0
-      let normA = 0
-      let normB = 0
-      for (let i = 0; i < buf.length - lag; i++) {
-        sum += buf[i] * buf[i + lag]
-        normA += buf[i] * buf[i]
-        normB += buf[i + lag] * buf[i + lag]
+      const limit = N - lag
+      for (let i = 0; i < limit; i++) {
+        const x = buf[i] - buf[i + lag]
+        sum += x * x
       }
-      const corr = sum / (Math.sqrt(normA * normB) + 1e-9)
-
-      // Primer peak local con corr > 0.5 gana (evita el pico trivial en lag=0)
-      if (corr > 0.5 && corr < prevCorr && rising) {
-        // pico en el lag anterior
-        bestLag = lag - 1
-        bestCorr = prevCorr
-        break
-      }
-      if (corr > prevCorr) rising = true
-      else rising = false
-      prevCorr = corr
-      if (corr > bestCorr) { bestCorr = corr; bestLag = lag }
+      d[lag] = sum
     }
 
-    if (bestCorr < 0.5) return 0
-    return sr / bestLag
+    // Cumulative mean normalized difference.
+    dN[0] = 1
+    let running = 0
+    for (let lag = 1; lag <= maxLag; lag++) {
+      running += d[lag]
+      dN[lag] = running > 0 ? d[lag] * lag / running : 1
+    }
+
+    // Primer mínimo local bajo umbral.
+    const threshold = 0.15
+    let tau = -1
+    for (let lag = minLag; lag < maxLag; lag++) {
+      if (dN[lag] < threshold) {
+        while (lag + 1 < maxLag && dN[lag + 1] < dN[lag]) lag++
+        tau = lag
+        break
+      }
+    }
+
+    // Fallback: mínimo global si nada cruzó el umbral (típico en notas ruidosas).
+    if (tau < 0) {
+      let minVal = Infinity
+      for (let lag = minLag; lag < maxLag; lag++) {
+        if (dN[lag] < minVal) { minVal = dN[lag]; tau = lag }
+      }
+      if (minVal > 0.5) return 0
+    }
+
+    // Interpolación parabólica para precisión sub-muestra.
+    let refined = tau
+    if (tau > minLag && tau < maxLag) {
+      const a = dN[tau - 1]
+      const b = dN[tau]
+      const c = dN[tau + 1]
+      const denom = 2 * (a - 2 * b + c)
+      if (Math.abs(denom) > 1e-9) {
+        const shift = (a - c) / denom
+        if (shift > -1 && shift < 1) refined = tau + shift
+      }
+    }
+
+    return sampleRate / refined
   }
 
-  quantizeToScale(freq, key, scaleIdx) {
+  quantizeRatio(freq, key, scaleIdx) {
     const scale = SCALES[scaleIdx] ?? SCALES[0]
     const midi = 69 + 12 * Math.log2(freq / 440)
     const rel = ((midi - key) % 12 + 12) % 12
+
     let bestDeg = scale[0]
     let bestDist = 12
-    for (const deg of scale) {
-      let d = Math.abs(rel - deg)
-      if (d > 6) d = 12 - d
-      if (d < bestDist) { bestDist = d; bestDeg = deg }
+    for (let i = 0; i < scale.length; i++) {
+      const deg = scale[i]
+      let dist = Math.abs(rel - deg)
+      if (dist > 6) dist = 12 - dist
+      if (dist < bestDist) { bestDist = dist; bestDeg = deg }
     }
-    const octaveFloor = Math.floor((midi - key) / 12) * 12
-    const targetMidi = key + octaveFloor + bestDeg
-    return 440 * Math.pow(2, (targetMidi - 69) / 12)
+
+    // Elegir la octava más cercana: escoger entre bestDeg y bestDeg±12.
+    const candidates = [bestDeg - 12, bestDeg, bestDeg + 12]
+    let chosen = bestDeg
+    let chosenDist = 12
+    for (const c of candidates) {
+      const dist = Math.abs(rel - c)
+      if (dist < chosenDist) { chosenDist = dist; chosen = c }
+    }
+
+    // 2^(semitonos/12) — ratio de reproducción para alcanzar la nota objetivo.
+    return Math.pow(2, (chosen - rel) / 12)
   }
 
+  // Lectura interpolada desde ring buffer.
   readAt(floatIdx) {
     const n = this.bufSize
-    const i0 = Math.floor(floatIdx) % n
+    let pos = floatIdx % n
+    if (pos < 0) pos += n
+    const i0 = Math.floor(pos)
     const i1 = (i0 + 1) % n
-    const frac = floatIdx - Math.floor(floatIdx)
-    const a = this.buf[(i0 + n) % n]
-    const b = this.buf[(i1 + n) % n]
+    const frac = pos - i0
+    const a = this.buf[i0]
+    const b = this.buf[i1]
     return a + (b - a) * frac
   }
 
   process(inputs, outputs, parameters) {
-    const input = inputs[0]?.[0]
-    const output = outputs[0]?.[0]
-    if (!output) return true
+    const inCh = inputs[0]?.[0]
+    const outCh = outputs[0]?.[0]
+    if (!outCh) return true
 
-    const blockSize = output.length
+    const blockSize = outCh.length
 
-    // passthrough puro si no hay input
-    if (!input) {
-      output.fill(0)
+    // Si no hay input (canal silencio) rellenamos 0 y seguimos.
+    if (!inCh) {
+      outCh.fill(0)
       return true
     }
 
-    // write to ring
-    for (let i = 0; i < blockSize; i++) {
-      this.buf[this.writePos] = input[i]
-      this.writePos = (this.writePos + 1) % this.bufSize
-    }
-
-    // detección cada N blocks
-    this.blockCount++
-    if (this.blockCount >= this.detectEvery) {
-      this.blockCount = 0
-      // snapshot frame antes del writeHead
-      const start = (this.writePos - this.frameSize + this.bufSize) % this.bufSize
-      for (let i = 0; i < this.frameSize; i++) {
-        this.frame[i] = this.buf[(start + i) % this.bufSize]
-      }
-      const f0 = this.detectPitch(this.frame)
-      if (f0 > 0) {
-        const target = this.quantizeToScale(
-          f0,
-          parameters.key[0] | 0,
-          parameters.scale[0] | 0
-        )
-        this.targetRatio = target / f0
-      } else {
-        this.targetRatio = 1
-      }
-    }
-
-    // one-pole hacia targetRatio según `speed` (0.01..1)
-    const speed = parameters.speed[0]
-    const tau = 1 - Math.exp(-1 / Math.max(1, (1 / speed) * (blockSize / 128)))
-    this.currentRatio += (this.targetRatio - this.currentRatio) * tau
-
-    // sanity clamp
-    const rate = Math.max(0.5, Math.min(2.0, this.currentRatio))
     const amount = parameters.amount[0]
+    const speed = parameters.speed[0]
 
-    // leer desde N samples atrás para tener headroom de resampling
-    const latencySamples = this.grainSize
-    const readOriginA = (this.writePos - latencySamples - this.readPosA + this.bufSize) % this.bufSize
-    const readOriginB = (this.writePos - latencySamples - this.readPosB + this.bufSize) % this.bufSize
+    // Tiempo de smoothing del ratio: τ entre ~1 ms (speed=1, T-Pain) y ~400 ms (speed≈0).
+    const tauSamples = sampleRate * (0.001 + (1 - speed) * (1 - speed) * 0.4)
+    const alpha = 1 - Math.exp(-1 / Math.max(1, tauSamples))
 
     for (let i = 0; i < blockSize; i++) {
-      // windows Hann sincronizadas al grano
-      const phaseA = (this.readPosA % this.grainSize) / this.grainSize
-      const phaseB = (this.readPosB % this.grainSize) / this.grainSize
-      const winA = 0.5 - 0.5 * Math.cos(2 * Math.PI * phaseA)
-      const winB = 0.5 - 0.5 * Math.cos(2 * Math.PI * phaseB)
+      // 1. Escribir input.
+      this.buf[this.writePos] = inCh[i]
+      this.writePos = (this.writePos + 1) % this.bufSize
 
-      const srcA = (readOriginA + this.readPosA + this.bufSize) % this.bufSize
-      const srcB = (readOriginB + this.readPosB + this.bufSize) % this.bufSize
+      // 2. Detección periódica.
+      this.samplesSinceDetect++
+      if (this.samplesSinceDetect >= this.detectInterval) {
+        this.samplesSinceDetect = 0
+        const start = (this.writePos - this.frameSize + this.bufSize) % this.bufSize
+        for (let j = 0; j < this.frameSize; j++) {
+          this.frame[j] = this.buf[(start + j) % this.bufSize]
+        }
+        const f0 = this.detectPitch()
+        if (f0 > 0) {
+          this.targetRatio = this.quantizeRatio(
+            f0,
+            parameters.key[0] | 0,
+            parameters.scale[0] | 0,
+          )
+          this.haveF0 = true
+        } else {
+          this.targetRatio = 1
+          this.haveF0 = false
+        }
+      }
 
-      const wet = this.readAt(srcA) * winA + this.readAt(srcB) * winB
-      const dry = input[i]
-      output[i] = dry * (1 - amount) + wet * amount
+      // 3. Smoothing del ratio.
+      this.currentRatio += (this.targetRatio - this.currentRatio) * alpha
+      const ratio = Math.max(0.5, Math.min(2.0, this.currentRatio))
 
-      this.readPosA += rate
-      this.readPosB += rate
-      if (this.readPosA >= this.grainSize) this.readPosA -= this.grainSize
-      if (this.readPosB >= this.grainSize) this.readPosB -= this.grainSize
+      // 4. Avance de fases.
+      this.phaseA += this.invGrain
+      this.phaseB += this.invGrain
+
+      if (this.phaseA >= 1) {
+        this.phaseA -= 1
+        // Reset: siempre grainSize muestras por detrás del writePos.
+        this.readA = (this.writePos - this.grainSize + this.bufSize) % this.bufSize
+      }
+      if (this.phaseB >= 1) {
+        this.phaseB -= 1
+        this.readB = (this.writePos - this.grainSize + this.bufSize) % this.bufSize
+      }
+
+      // 5. Ventanas Hann (suman 1 cuando están desfasadas 180º).
+      const winA = 0.5 - 0.5 * Math.cos(2 * Math.PI * this.phaseA)
+      const winB = 0.5 - 0.5 * Math.cos(2 * Math.PI * this.phaseB)
+      const wet = winA * this.readAt(this.readA) + winB * this.readAt(this.readB)
+
+      // 6. Mezcla dry/wet. Si no hay pitch, dejamos pasar dry 100%.
+      const dry = inCh[i]
+      const effAmount = this.haveF0 ? amount : 0
+      outCh[i] = dry * (1 - effAmount) + wet * effAmount
+
+      this.readA += ratio
+      this.readB += ratio
     }
 
     return true

@@ -33,6 +33,7 @@ export function toPluginModule(plugin) {
       max: typeof p.max === 'number' ? p.max : 1,
       default: typeof p.default === 'number' ? p.default : 0,
       unit: p.unit ?? '',
+      ...(Array.isArray(p.options) ? { options: p.options.slice() } : {}),
     })),
   }
 

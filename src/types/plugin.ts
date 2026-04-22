@@ -27,6 +27,9 @@ export interface ParamDef {
   unit?: ParamUnit
   // 'lin' | 'log' — controla la curva del knob/slider hacia el valor real
   taper?: 'lin' | 'log'
+  // Si está presente, el param se renderiza como <select>. Cada índice i
+  // mapea al valor min+i (sólo tiene sentido para params discretos/int).
+  options?: string[]
 }
 
 export interface PluginManifest {

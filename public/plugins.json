@@ -11,9 +11,9 @@
   {
     "id": "midiplace.autotune",
     "name": "Autotune",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "author": "MIDIPLACE Core",
-    "description": "Pitch correction por escala. Detección por autocorrelación + resampling granular en AudioWorklet.",
+    "description": "Pitch correction por escala. Detección YIN + pitch-shift granular overlap-add en AudioWorklet.",
     "category": "Pitch",
     "url": "/plugins/autotune/index.js"
   }

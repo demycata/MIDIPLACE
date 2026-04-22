@@ -1,22 +1,18 @@
 /**
  * Autotune — pitch correction por escala.
  *
- * Usa un AudioWorklet para detección de pitch (autocorrelación) y resampling
- * granular. Ver processor.js para el DSP.
+ * DSP en AudioWorklet (processor.js): YIN para estimar F0 + pitch-shift
+ * granular overlap-add con dos granos Hann.
  *
  * Params:
- *   key     → nota raíz (0=C ... 11=B)
- *   scale   → 0=cromática, 1=mayor, 2=menor
- *   amount  → 0..1 (0 = dry, 1 = full corrected)
- *   speed   → 0..1 velocidad del retune (1 = rígido tipo T-Pain, 0.05 = natural)
+ *   key     → nota raíz (entero 0=C … 11=B). Renderizado como <select>.
+ *   scale   → 0=cromática, 1=mayor, 2=menor. Renderizado como <select>.
+ *   amount  → 0..1 mezcla dry/wet.
+ *   speed   → 0.01..1 velocidad del retune (1 = rígido "T-Pain", bajo = natural).
  */
 
-// URL del worklet relativa al propio módulo. `import.meta.url` resuelve la
-// ubicación real del plugin en runtime → permite que este plugin viva en
-// cualquier origen sin saberlo de antemano.
 const WORKLET_URL = new URL('./processor.js', import.meta.url).href
 
-// Caché por AudioContext — evita re-addModule si se instancia más de una vez.
 const loadedFor = new WeakSet()
 
 async function ensureWorklet(ctx) {
@@ -29,19 +25,35 @@ export function createPlugin() {
   return {
     id: 'midiplace.autotune',
     name: 'Autotune',
-    version: '1.0.0',
+    version: '1.1.0',
     type: 'effect',
     vendor: 'MIDIPLACE Core',
     category: 'Pitch',
-    description: 'Corrige pitch hacia la escala seleccionada (cromática/mayor/menor).',
+    description: 'Corrige pitch hacia la nota seleccionada dentro de la escala (cromática/mayor/menor).',
     icon: 'Activity',
     tags: ['Pitch', 'Voz', 'Guitarra'],
 
     params: [
-      { name: 'key',    label: 'Key',    type: 'float', default: 0,   min: 0,    max: 11,   unit: '' },
-      { name: 'scale',  label: 'Scale',  type: 'float', default: 1,   min: 0,    max: 2,    unit: '' },
-      { name: 'amount', label: 'Amount', type: 'float', default: 1.0, min: 0,    max: 1,    unit: '%' },
-      { name: 'speed',  label: 'Speed',  type: 'float', default: 0.8, min: 0.01, max: 1,    unit: '' },
+      {
+        name: 'key',
+        label: 'Nota',
+        type: 'int',
+        default: 0,
+        min: 0,
+        max: 11,
+        options: ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'],
+      },
+      {
+        name: 'scale',
+        label: 'Escala',
+        type: 'int',
+        default: 1,
+        min: 0,
+        max: 2,
+        options: ['Cromática', 'Mayor', 'Menor'],
+      },
+      { name: 'amount', label: 'Amount', type: 'float', default: 1.0, min: 0,    max: 1, unit: '%' },
+      { name: 'speed',  label: 'Speed',  type: 'float', default: 0.8, min: 0.01, max: 1, unit: ''  },
     ],
 
     async createNode(audioContext, params) {
@@ -56,10 +68,13 @@ export function createPlugin() {
         outputChannelCount: [1],
       })
 
-      // inicializa params en el worklet
-      for (const key of ['key', 'scale', 'amount', 'speed']) {
-        const ap = node.parameters.get(key)
-        if (ap && typeof params[key] === 'number') ap.value = params[key]
+      // Inicializa params en el worklet.
+      const discrete = new Set(['key', 'scale'])
+      for (const name of ['key', 'scale', 'amount', 'speed']) {
+        const ap = node.parameters.get(name)
+        if (ap && typeof params[name] === 'number') {
+          ap.value = discrete.has(name) ? (params[name] | 0) : params[name]
+        }
       }
 
       input.connect(node).connect(output)
@@ -69,7 +84,14 @@ export function createPlugin() {
         output,
         setParam(name, value) {
           const ap = node.parameters.get(name)
-          if (ap) ap.setTargetAtTime(value, audioContext.currentTime, 0.01)
+          if (!ap) return
+          const t = audioContext.currentTime
+          // key/scale son discretos → snap instantáneo (sin ramp).
+          if (discrete.has(name)) {
+            ap.setValueAtTime(value | 0, t)
+          } else {
+            ap.setTargetAtTime(value, t, 0.01)
+          }
         },
         dispose() {
           try { input.disconnect() } catch {}

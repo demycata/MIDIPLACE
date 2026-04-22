@@ -2,7 +2,7 @@ import { GripVertical, ChevronDown, ChevronRight, X } from 'lucide-react'
 import clsx from 'clsx'
 import type { PluginInstance } from '../types/plugin'
 import { Toggle } from './Toggle'
-import { Knob } from './Knob'
+import { ParamControl } from './ParamControl'
 import { useStore } from '../state/store'
 import { useState } from 'react'
 
@@ -53,14 +53,10 @@ export function EffectChainItem({ plugin, index, onDragStart, onDropOn }: Props)
           <div className="text-[11px] text-neutral-500 uppercase tracking-wider mb-3">Parámetros</div>
           <div className="grid grid-cols-3 md:grid-cols-6 gap-3">
             {plugin.manifest.params.map(p => (
-              <Knob
+              <ParamControl
                 key={p.id}
+                param={p}
                 value={plugin.params[p.id]}
-                min={p.min}
-                max={p.max}
-                default={p.default}
-                label={p.label}
-                unit={p.unit}
                 onChange={(v) => setParam(plugin.instanceId, p.id, v)}
               />
             ))}

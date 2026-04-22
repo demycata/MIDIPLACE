@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { useStore } from '../state/store'
 import { getAllBuiltin, getAllExternal } from '../plugins/registry'
 import { Toggle } from '../components/Toggle'
-import { Knob } from '../components/Knob'
+import { ParamControl } from '../components/ParamControl'
 import { NavLink } from 'react-router-dom'
 
 export function Library() {
@@ -141,14 +141,10 @@ export function Library() {
                     <div className="text-[10px] uppercase tracking-wider text-neutral-500 mb-2">Parámetros</div>
                     <div className="grid grid-cols-3 md:grid-cols-6 gap-2">
                       {p.manifest.params.map(param => (
-                        <Knob
+                        <ParamControl
                           key={param.id}
+                          param={param}
                           value={inChain.params[param.id]}
-                          min={param.min}
-                          max={param.max}
-                          default={param.default}
-                          label={param.label}
-                          unit={param.unit}
                           size={48}
                           onChange={(v) => setPluginParam(inChain.instanceId, param.id, v)}
                         />
